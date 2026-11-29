@@ -27,6 +27,13 @@ namespace srtoverlay::core
         std::atomic<bool> g_interactive{false};  // input is passed to the game until the hotkey flips this
         std::atomic<bool> g_windowFocused{true};
 
+        // The visible state the user was in before entering interactive. Entering interactive forces
+        // visible on (interactive implies visible, section 11); leaving it - by F8 or by focus loss -
+        // restores this, so a user who was hiding the HUD, opened the overlay, and closed it again
+        // is back to a hidden HUD instead of a wash they have to F7 away. Only the WndProc paths
+        // (hotkey, focus) touch it, so it needs no atomic.
+        bool g_visibleBeforeInteractive = true;
+
         uint8_t g_visibleHotkey = SRT_OVERLAY_DEFAULT_VISIBLE_HOTKEY;
         uint8_t g_interactiveHotkey = SRT_OVERLAY_DEFAULT_INTERACTIVE_HOTKEY;
 
@@ -123,6 +130,10 @@ namespace srtoverlay::core
                     // If we just hid the overlay, interactive makes no sense; drop it too.
                     if (!now)
                         g_interactive.store(false);
+                    // Still interactive (F7 turned it on): this is the user's latest explicit visible
+                    // choice, so F8-off must restore to it rather than to the pre-F8 state.
+                    if (g_interactive.load())
+                        g_visibleBeforeInteractive = now;
                     g_hotkeyPresses.fetch_add(1);
                     OverlayLog::Write(std::string("Input: visible -> ") + (now ? "on" : "off") + ".");
                     PublishState();
@@ -137,7 +148,15 @@ namespace srtoverlay::core
                     const bool now = !g_interactive.load();
                     g_interactive.store(now);
                     if (now)
-                        g_visible.store(true); // interactive implies visible
+                    {
+                        // interactive implies visible: remember where the user was, then show.
+                        g_visibleBeforeInteractive = g_visible.load();
+                        g_visible.store(true);
+                    }
+                    else
+                    {
+                        g_visible.store(g_visibleBeforeInteractive); // back to the user's choice
+                    }
                     g_hotkeyPresses.fetch_add(1);
                     OverlayLog::Write(std::string("Input: interactive -> ") + (now ? "on (swallowing game input)" : "off") + ".");
                     PublishState();
@@ -350,7 +369,11 @@ namespace srtoverlay::core
             {
                 g_windowFocused.store(false);
                 if (g_interactive.exchange(false))
+                {
+                    // Leaving interactive by alt-tab restores visible just like F8-off does.
+                    g_visible.store(g_visibleBeforeInteractive);
                     OverlayLog::Write("Input: window lost focus; interactive off.");
+                }
                 SrtOverlayInputEvent event = MakeEvent(SrtOverlayInput_Focus);
                 event.value = 0;
                 Forward(event);
@@ -483,6 +506,7 @@ namespace srtoverlay::core
 
             g_visible.store(true);
             g_interactive.store(false);
+            g_visibleBeforeInteractive = true;
             g_windowFocused.store(true);
             g_active.store(true);
 
